@@ -1,12 +1,95 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Award, BookOpen, Calculator, ChevronRight, Download, Heart, Languages, MessageSquare,
-  Leaf, Moon, Play, Printer, QrCode, Search, ShieldCheck, Star, Sun,
+  Award, BookOpen, Calculator, Camera, ChevronRight, Download, ExternalLink, Heart, Languages, Library, MessageSquare,
+  Leaf, Moon, Play, Printer, QrCode, Search, ShieldCheck, Sparkles, Star, Sun,
   Upload, UserCheck, Volume2, WifiOff, X,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { resetVidyaSetuState, useVidyaSetu } from './store/VidyaSetuContext.tsx';
 import type { AppLanguage as Lang, AppRole as Role, AppSubject as Subject, ActivityType, Lesson, PendingUpload, VidyaSetuState } from './store/VidyaSetuContext.tsx';
+import { apiClient, enqueueOutboxEvent, type OfficerOverview } from './services/apiClient.ts';
+import {
+  aiClient,
+  checkAiStatus,
+  getDemoSessionKey,
+  setDemoSessionKey,
+  type AiQuizQuestion,
+  type AiUploadReview,
+} from './services/aiClient.ts';
+import {
+  downscaleImageForScan,
+  smartAiRouter,
+  type ExecutionTier,
+  type QaCluster,
+  type RoutedIntent,
+  type WordDefinition,
+} from './services/smartAiRouter.ts';
+import {
+  autoPickOfflinePack,
+  findDuplicateTitle,
+  getRecommendedNext,
+  recordSkillSignal,
+} from './services/masteryEngine.ts';
+import type { LibraryBook } from './data/libraryCatalog.ts';
+import LibraryView from './components/LibraryView.tsx';
+import SmartCommandBar from './components/SmartCommandBar.tsx';
+
+const aiLabels = {
+  en: {
+    explainSimply: 'Explain Simply',
+    generateQuiz: 'Generate 2-Question Quiz',
+    cachedOffline: 'Cached offline',
+    getAiHint: 'Get AI Hint',
+    aiHelperPending: 'AI Helper · Pending teacher verification',
+    draftWithAi: 'Draft Lesson with AI',
+    topicPlaceholder: 'Enter a short lesson topic (e.g. Counting apples)...',
+    generateDraft: 'Generate Draft',
+    translateTo: 'Translate to',
+    aiReview: 'AI Review',
+    gradeFit: 'Reading Level Fit',
+    safetyStatus: 'Safety Status',
+    suggestion: 'Improvement Suggestion',
+    generateClusterBrief: 'Generate Cluster Brief',
+    clusterBriefTitle: 'AI Cluster Action Brief',
+    aiSetup: 'AI Setup',
+  },
+  kn: {
+    explainSimply: 'ಸರಳವಾಗಿ ವಿವರಿಸಿ',
+    generateQuiz: '2-ಪ್ರಶ್ನೆ ಕ್ವಿಜ್ ರಚಿಸಿ',
+    cachedOffline: 'ಆಫ್ಲೈನ್ ಸಂಗ್ರಹ',
+    getAiHint: 'AI ಸುಳಿವು ಪಡೆಯಿರಿ',
+    aiHelperPending: 'AI ಸಹಾಯಕ · ಶಿಕ್ಷಕರ ಪರಿಶೀಲನೆಗೆ ಬಾಕಿ',
+    draftWithAi: 'AI ಜೊತೆ ಪಾಠ ರಚಿಸಿ',
+    topicPlaceholder: 'ಪಾಠದ ವಿಷಯ ಬರೆಯಿರಿ (ಉದಾ: ಸೇಬುಗಳನ್ನು ಎಣಿಸಿ)...',
+    generateDraft: 'ಪಾಠ ರಚಿಸಿ',
+    translateTo: 'ಅನುವಾದಿಸಿ',
+    aiReview: 'AI ಪರಿಶೀಲನೆ',
+    gradeFit: 'ಓದುವ ಮಟ್ಟ',
+    safetyStatus: 'ಸುರಕ್ಷತೆ',
+    suggestion: 'ಸುಧಾರಣಾ ಸಲಹೆ',
+    generateClusterBrief: 'ಕ್ಲಸ್ಟರ್ ಸಾರಾಂಶ ರಚಿಸಿ',
+    clusterBriefTitle: 'AI ಕ್ಲಸ್ಟರ್ ಕ್ರಿಯಾ ಸಾರಾಂಶ',
+    aiSetup: 'AI ಸೆಟಪ್',
+  },
+  hi: {
+    explainSimply: 'सरल भाषा में समझाएँ',
+    generateQuiz: '2-प्रश्न क्विज़ बनाएँ',
+    cachedOffline: 'ऑफ़लाइन सहेजा गया',
+    getAiHint: 'AI संकेत लें',
+    aiHelperPending: 'AI सहायक · शिक्षक सत्यापन लंबित',
+    draftWithAi: 'AI से पाठ तैयार करें',
+    topicPlaceholder: 'पाठ का विषय लिखें (जैसे: सेब गिनना)...',
+    generateDraft: 'पाठ बनाएँ',
+    translateTo: 'अनुवाद करें',
+    aiReview: 'AI समीक्षा',
+    gradeFit: 'पठन स्तर',
+    safetyStatus: 'सुरक्षा स्थिति',
+    suggestion: 'सुधार सुझाव',
+    generateClusterBrief: 'क्लस्टर संक्षिप्त बनाएँ',
+    clusterBriefTitle: 'AI क्लस्टर कार्य संक्षिप्त',
+    aiSetup: 'AI सेटअप',
+  },
+} as const;
 
 const grades = [1, 2, 3, 4, 5];
 const subjects: Subject[] = ['Mathematics', 'EVS', 'English', 'Kannada', 'Hindi'];
@@ -544,12 +627,14 @@ function MathLab({ lang, grade, t, problem, setProblem, answer, setAnswer, hint,
   </div>;
 }
 
-function ReaderQuiz({ lesson, lang, speak, complete, backToLearn }: {
-  lesson: Lesson; lang: Lang; speak: (text: string) => void; complete: () => void; backToLearn: () => void;
+function ReaderQuiz({ lesson, lang, isOffline, speak, complete, backToLearn }: {
+  lesson: Lesson; lang: Lang; isOffline: boolean; speak: (text: string) => void; complete: () => void; backToLearn: () => void;
 }) {
   const [questionIndex, setQuestionIndex] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
   const [finished, setFinished] = useState(false);
+  const [misses, setMisses] = useState(0);
+  const [socraticHint, setSocraticHint] = useState<{ text: string; tier: ExecutionTier } | null>(null);
   const question = lesson.quiz[questionIndex];
   if (finished) return <div className="reader-quiz quiz-complete">
     <h3>{lang === 'kn' ? 'ಒಂದು ನಕ್ಷತ್ರ ಗಳಿಸಿದ್ದೀರಿ!' : lang === 'hi' ? 'आपने एक सितारा कमाया!' : 'One star earned!'}</h3>
@@ -558,19 +643,55 @@ function ReaderQuiz({ lesson, lang, speak, complete, backToLearn }: {
   </div>;
 
   const isCorrect = selected === question.correct;
+
+  async function pickOption(optionIndex: number) {
+    setSelected(optionIndex);
+    const ok = optionIndex === question.correct;
+    recordSkillSignal({ subject: lesson.subject, topic: lesson.title.en, correct: ok });
+    if (ok) {
+      setMisses(0);
+      setSocraticHint(null);
+    } else {
+      const nextMisses = misses + 1;
+      setMisses(nextMisses);
+      if (nextMisses >= 2) {
+        const res = await smartAiRouter.getSocraticHint({
+          question: question.question[lang],
+          context: lesson.content[lang].join(' '),
+          grade: lesson.grade,
+          lang,
+          isOffline,
+        });
+        setSocraticHint({ text: res.data, tier: res.tier });
+      }
+    }
+  }
+
   return <div className="reader-quiz">
     <h3>{lang === 'kn' ? 'ಸ್ವಯಂ ಪರಿಶೀಲನೆ' : lang === 'hi' ? 'स्व-जाँच प्रश्न' : 'Self-Check Quiz'} <small>{questionIndex + 1} of {lesson.quiz.length}</small></h3>
     <div className="quiz-question">
       <p>{question.question[lang]} <button className="listen-inline" onClick={() => speak(question.question[lang])} aria-label={copy[lang].listen}><Volume2 size={17}/></button></p>
       <div className="quiz-options">{question.options[lang].map((option, optionIndex) =>
         <button key={optionIndex} className={selected === optionIndex ? isCorrect ? 'correct' : 'wrong' : ''}
-          onClick={() => setSelected(optionIndex)}>{option}</button>)}</div>
+          onClick={() => void pickOption(optionIndex)}>{option}</button>)}</div>
       {selected !== null && <p className={isCorrect ? 'quiz-feedback correct-text' : 'quiz-feedback wrong-text'}>
-        {isCorrect ? (lang === 'kn' ? 'ಸರಿಯಾದ ಉತ್ತರ! ಚೆನ್ನಾಗಿ ಮಾಡಿದ್ದೀರಿ.' : lang === 'hi' ? 'सही जवाब! बहुत अच्छा।' : 'Correct! Well done.') : (lang === 'kn' ? 'ಮತ್ತೊಮ್ಮೆ ಪ್ರಯತ್ನಿಸಿ.' : lang === 'hi' ? 'फिर से कोशिश करें।' : 'Try again.')}
+        {isCorrect ? (lang === 'kn' ? 'ಸರಿಯಾದ ಉತ್ತರ! ಚೆನ್ನಾಗಿ ಮಾಡಿದ್ದೀರಿ.' : lang === 'hi' ? 'सही जवाब! बहुत अच्छा।' : 'Correct! Well done.') : (lang === 'kn' ? 'ಮತ್ತೊಮ್ಮೆ ಪ್ರಯತ್ನಿಸಿ — ನೀವು ಹತ್ತಿರದಲ್ಲಿದ್ದೀರಿ!' : lang === 'hi' ? 'फिर से कोशिश करें — आप करीब हैं!' : 'Almost! Take a deep breath and try again.')}
       </p>}
+      {socraticHint && !isCorrect && (
+        <div className="ai-callout-card" style={{ marginTop: 8 }}>
+          <div className="ai-status-row">
+            <strong>✨ {lang === 'kn' ? 'ಸಹಾಯಕ ಸುಳಿವು' : lang === 'hi' ? 'सहायक संकेत' : 'Adaptive Socratic Hint'}</strong>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <span className="source-badge">{socraticHint.tier === 'local_fallback' ? 'Smart Local Mode' : 'Gemini AI'}</span>
+              <button className="secondary-btn" onClick={() => speak(socraticHint.text)}><Volume2 size={14}/> {copy[lang].listen}</button>
+            </div>
+          </div>
+          <p>{socraticHint.text}</p>
+        </div>
+      )}
       {isCorrect && <button className="primary-btn" onClick={() => {
         if (questionIndex === lesson.quiz.length - 1) { complete(); setFinished(true); }
-        else { setQuestionIndex(index => index + 1); setSelected(null); }
+        else { setQuestionIndex(index => index + 1); setSelected(null); setMisses(0); setSocraticHint(null); }
       }}>{questionIndex === lesson.quiz.length - 1 ? (lang === 'kn' ? 'ಮುಗಿಸಿ' : lang === 'hi' ? 'पूरा करें' : 'Finish') : (lang === 'kn' ? 'ಮುಂದಿನ ಪ್ರಶ್ನೆ' : lang === 'hi' ? 'अगला प्रश्न' : 'Next question')}</button>}
     </div>
   </div>;
@@ -578,7 +699,7 @@ function ReaderQuiz({ lesson, lang, speak, complete, backToLearn }: {
 
 function QrModal({ lesson, lang, onClose }: { lesson: Lesson; lang: Lang; onClose: () => void }) {
   const t = copy[lang];
-  const url = `${window.location.origin}/?lesson=${lesson.id}`;
+  const url = lesson.slug ? `${window.location.origin}/l/${lesson.slug}` : `${window.location.origin}/?lesson=${lesson.id}`;
   function printCard() { window.print(); }
   return <Modal title={lang === 'kn' ? 'QR ನೋಟಿಸ್ ಕಾರ್ಡ್' : lang === 'hi' ? 'QR सूचना कार्ड' : 'QR Classroom Card'} onClose={onClose} closeLabel={lang === 'kn' ? 'ಮುಚ್ಚಿ' : lang === 'hi' ? 'बंद करें' : 'Close'}>
     <div className="printable-qr-card">
@@ -592,23 +713,65 @@ function QrModal({ lesson, lang, onClose }: { lesson: Lesson; lang: Lang; onClos
   </Modal>;
 }
 
-function AdminPanel({ role, lang, t, lessons, pending, isOffline, scores, lessonViews, languageViews, activityCompletions, approve, reject, togglePick, verifiedTeachers, toggleVerifiedTeacher }: {
+function AdminPanel({ role, lang, t, lessons, pending, isOffline, aiConfigured, scores, lessonViews, languageViews, activityCompletions, officerOverview, approve, reject, togglePick, verifiedTeachers, toggleVerifiedTeacher, onOpenAiSetup }: {
   role: Role; lang: Lang; t: (typeof copy)[Lang]; lessons: Lesson[]; pending: PendingUpload[];
-  isOffline: boolean;
+  isOffline: boolean; aiConfigured: boolean;
   scores: Record<number, number>; lessonViews: Record<number, number>; languageViews: Record<Lang, number>; activityCompletions: Record<number, number>;
+  officerOverview: OfficerOverview | null;
   approve: (id: number) => void; reject: (id: number) => void;
   togglePick: (id: number) => void; verifiedTeachers: string[]; toggleVerifiedTeacher: (name: string) => void;
+  onOpenAiSetup: () => void;
 }) {
+  const aiT = aiLabels[lang];
+  const [aiReviewMap, setAiReviewMap] = useState<Record<number, (AiUploadReview & { fromCache?: boolean }) | string>>({});
+  const [aiReviewLoading, setAiReviewLoading] = useState<number | null>(null);
+  const [clusterBrief, setClusterBrief] = useState<{ actions: string[]; fromCache: boolean } | null>(null);
+  const [clusterBriefNotice, setClusterBriefNotice] = useState('');
+  const [clusterBriefLoading, setClusterBriefLoading] = useState(false);
+
+  async function runAiReview(u: PendingUpload) {
+    setAiReviewLoading(u.id);
+    try {
+      const res = await aiClient.reviewUpload({ title: u.title, content: u.content, grade: u.grade, lang, isOffline });
+      setAiReviewMap(prev => ({ ...prev, [u.id]: { ...res.data, fromCache: res.fromCache } }));
+    } catch (err) {
+      setAiReviewMap(prev => ({
+        ...prev,
+        [u.id]: err instanceof Error ? err.message : 'AI unavailable',
+      }));
+    } finally {
+      setAiReviewLoading(null);
+    }
+  }
+
+  async function runClusterBrief(metricsSummary: string) {
+    setClusterBriefLoading(true);
+    setClusterBriefNotice('');
+    try {
+      const res = await aiClient.generateClusterBrief({ metricsSummary, lang, isOffline });
+      setClusterBrief({ actions: res.data.actions, fromCache: res.fromCache });
+    } catch (err) {
+      setClusterBriefNotice(err instanceof Error ? err.message : 'AI unavailable');
+    } finally {
+      setClusterBriefLoading(false);
+    }
+  }
   const approvedLessons = lessons.filter(lesson => lesson.status === 'approved');
   const completedLessons = Object.keys(scores).filter(id => scores[Number(id)] > 0).length;
   const activityCount = Object.values(activityCompletions).reduce((sum, value) => sum + value, 0);
-  const completionPercent = approvedLessons.length ? Math.min(100, Math.round((completedLessons + activityCount) / (approvedLessons.length + grades.length * 2) * 100)) : 0;
-  const activeLearners = completedLessons > 0 || activityCount > 0 || Object.values(lessonViews).some(count => count > 0) ? 1 : 0;
-  const gradeStats = grades.map(gradeNumber => {
-    const gradeLessons = approvedLessons.filter(lesson => lesson.grade === gradeNumber);
-    const done = gradeLessons.filter(lesson => (scores[lesson.id] || 0) > 0).length + (activityCompletions[gradeNumber] || 0);
-    return { grade: gradeNumber, percent: gradeLessons.length ? Math.min(100, Math.round(done / (gradeLessons.length + 2) * 100)) : 0 };
-  });
+  const localCompletionPercent = approvedLessons.length ? Math.min(100, Math.round((completedLessons + activityCount) / (approvedLessons.length + grades.length * 2) * 100)) : 0;
+  const localActiveLearners = completedLessons > 0 || activityCount > 0 || Object.values(lessonViews).some(count => count > 0) ? 1 : 0;
+  const useDbMetrics = role === 'education_officer' && officerOverview !== null;
+  const completionPercent = useDbMetrics ? officerOverview.kpis.completionRate : localCompletionPercent;
+  const activeLearners = useDbMetrics ? officerOverview.kpis.activeLearners : localActiveLearners;
+  const schoolsSyncedCount = isOffline ? 0 : useDbMetrics ? officerOverview.kpis.schoolsSynced : role === 'education_officer' ? 12 : 1;
+  const gradeStats = useDbMetrics
+    ? officerOverview.classCompletion.map(item => ({ grade: item.grade, percent: item.percent }))
+    : grades.map(gradeNumber => {
+        const gradeLessons = approvedLessons.filter(lesson => lesson.grade === gradeNumber);
+        const done = gradeLessons.filter(lesson => (scores[lesson.id] || 0) > 0).length + (activityCompletions[gradeNumber] || 0);
+        return { grade: gradeNumber, percent: gradeLessons.length ? Math.min(100, Math.round(done / (gradeLessons.length + 2) * 100)) : 0 };
+      });
   const languageTotal = Object.values(languageViews).reduce((sum, value) => sum + value, 0);
   const languageStats: [Lang, string][] = [['en', 'English'], ['kn', 'ಕನ್ನಡ'], ['hi', 'हिन्दी']];
   const uploadStatusLabel = (status: PendingUpload['status']) => status === 'queued_offline' ? t.queuedOffline
@@ -619,12 +782,44 @@ function AdminPanel({ role, lang, t, lessons, pending, isOffline, scores, lesson
     <div className="kpi-grid">
       <article><span>{t.activeLearners}</span><strong>{activeLearners}</strong><small>{t.savedProgress}</small></article>
       <article><span>{t.completion}</span><strong>{completionPercent}%</strong><small>{completedLessons + activityCount} completed lessons & activities</small></article>
-      <article><span>{t.schoolsSynced}</span><strong>{isOffline ? 0 : role === 'education_officer' ? 3 : 1}</strong><small>{isOffline ? t.waitingConnection : t.connectedNetwork}</small></article>
+      <article><span>{t.schoolsSynced}</span><strong>{schoolsSyncedCount}</strong><small>{isOffline ? t.waitingConnection : t.connectedNetwork}</small></article>
     </div>
     {role === 'school_admin' && <>
       <h3>{t.pendingUploads}</h3>
       {pending.length === 0 ? <div className="empty-state"><ShieldCheck size={34}/><p>{t.noPendingUploads}</p></div> : <div className="pending-list">
-        {pending.map(u => <div className="pending-row" key={u.id}><div><strong>{u.title}</strong><small>{gradeLabel(lang, u.grade)} • {subjectLabel(lang, u.subject)} • {u.language === 'en' ? 'English' : u.language === 'kn' ? 'ಕನ್ನಡ' : u.language === 'hi' ? 'हिन्दी' : 'Bilingual'} • {u.sizeKb} KB • {uploadStatusLabel(u.status)}</small></div><div><button className="approve-btn" onClick={() => approve(u.id)}>{isOffline ? t.queueApproval : t.approve}</button><button className="reject-btn" onClick={() => reject(u.id)}>{isOffline ? t.queueRejection : t.reject}</button></div></div>)}
+        {pending.map(u => {
+          const dup = findDuplicateTitle(u.title, approvedLessons.map(l => l.title.en));
+          return <div className="pending-row" key={u.id} style={{ flexWrap: 'wrap' }}>
+          <div>
+            <strong>{u.title}</strong>
+            <small>{gradeLabel(lang, u.grade)} • {subjectLabel(lang, u.subject)} • {u.language === 'en' ? 'English' : u.language === 'kn' ? 'ಕನ್ನಡ' : u.language === 'hi' ? 'हिन्दी' : 'Bilingual'} • {u.sizeKb} KB • {uploadStatusLabel(u.status)}</small>
+            <div className="library-badges" style={{ marginTop: 6 }}>
+              <span className="source-badge">{dup ? `⚠ Similar to "${dup}"` : '✓ Unique title'}</span>
+              <span className="access-badge">{u.sizeKb < 100 ? '✓ 2G/3G Ready' : `${u.sizeKb} KB`}</span>
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button className="secondary-btn ai-btn" onClick={() => runAiReview(u)} disabled={aiReviewLoading === u.id}><Sparkles size={14}/> {aiReviewLoading === u.id ? '...' : aiT.aiReview}</button>
+            <button className="approve-btn" onClick={() => approve(u.id)}>{isOffline ? t.queueApproval : t.approve}</button>
+            <button className="reject-btn" onClick={() => reject(u.id)}>{isOffline ? t.queueRejection : t.reject}</button>
+          </div>
+          {aiReviewMap[u.id] && (
+            <div className="ai-callout-card" style={{ width: '100%', marginTop: 8 }}>
+              {typeof aiReviewMap[u.id] === 'string' ? (
+                <div className="ai-status-row"><span className="ai-badge-muted">✨ {aiReviewMap[u.id] as string}</span><button className="secondary-btn" onClick={onOpenAiSetup}>{aiT.aiSetup}</button></div>
+              ) : (
+                <div>
+                  <div className="ai-status-row">
+                    <strong>✨ {aiT.aiReview}</strong>
+                    {(aiReviewMap[u.id] as AiUploadReview & { fromCache?: boolean }).fromCache && <span className="source-badge">{aiT.cachedOffline}</span>}
+                  </div>
+                  <p><strong>{aiT.gradeFit}:</strong> {(aiReviewMap[u.id] as AiUploadReview).gradeFit} · <strong>{aiT.safetyStatus}:</strong> {(aiReviewMap[u.id] as AiUploadReview).safetyStatus} · <strong>Duplicate Check:</strong> {dup ? `Possible match (${dup})` : 'Clear'}</p>
+                  <p><strong>{aiT.suggestion}:</strong> {(aiReviewMap[u.id] as AiUploadReview).suggestion}</p>
+                </div>
+              )}
+            </div>
+          )}
+        </div>;})}
       </div>}
       <h3>{t.featuredPicks}</h3>
       <div className="pending-list">{lessons.filter(l => l.status === 'approved').filter((lesson, index) => index < 6 || lesson.teacherCreated).map(lesson =>
@@ -642,15 +837,68 @@ function AdminPanel({ role, lang, t, lessons, pending, isOffline, scores, lesson
         </div>)}</div>
     </>}
     {role === 'education_officer' && <div className="district-banner"><ShieldCheck size={26}/><div><strong>{t.districtPublish}</strong><p>{t.districtPublishDescription}</p></div></div>}
-    {role === 'education_officer' && <div className="school-cards">{['Gov. School 01', 'Gov. School 02', 'Gov. School 03'].map((school, i) => <article key={school}><span>{school}</span><strong>{i === 0 ? activeLearners : 0}</strong><small>{t.activeLearners}</small></article>)}</div>}
+    {role === 'education_officer' && <div className="school-cards">{(officerOverview?.schools.slice(0, 6) || [
+      { id: 1, name: 'Gov. School 01', activeLearners: localActiveLearners },
+      { id: 2, name: 'Gov. School 02', activeLearners: 0 },
+      { id: 3, name: 'Gov. School 03', activeLearners: 0 },
+    ]).map(school => <article key={school.id}><span>{school.name}</span><strong>{school.activeLearners}</strong><small>{t.activeLearners}</small></article>)}</div>}
     <div className="analytics-grid">
       <article className="chart-card"><h3>{lang === 'kn' ? 'ಚಟುವಟಿಕೆ ಪೂರ್ಣಗೊಳಿಸುವಿಕೆ' : lang === 'hi' ? 'गतिविधि पूर्णता' : 'Activity completion'}</h3><div className="horizontal-bars">{gradeStats.map(item => <div className="horizontal-bar-row" key={item.grade}><span>{gradeLabel(lang, item.grade)}</span><div><i style={{ width: `${item.percent}%` }}/></div><strong>{item.percent}%</strong></div>)}</div></article>
       <article className="chart-card"><h3>{t.lessonLanguageUsage}</h3><div className="horizontal-bars">{languageStats.map(([code, label]) => {
         const count = languageViews[code] || 0;
-        const percent = languageTotal ? Math.round(count / languageTotal * 100) : 0;
+        const percent = useDbMetrics ? officerOverview.languageShares[code] : (languageTotal ? Math.round(count / languageTotal * 100) : 0);
         return <div className="horizontal-bar-row" key={code}><span>{label}</span><div><i style={{ width: `${percent}%` }}/></div><strong>{percent}%</strong></div>;
       })}</div></article>
     </div>
+    {role === 'education_officer' && (() => {
+      const lowestGrade = [...gradeStats].sort((a, b) => a.percent - b.percent)[0];
+      const langSharesNow = useDbMetrics
+        ? officerOverview.languageShares
+        : {
+            en: languageTotal ? Math.round((languageViews.en || 0) / languageTotal * 100) : 0,
+            kn: languageTotal ? Math.round((languageViews.kn || 0) / languageTotal * 100) : 0,
+            hi: languageTotal ? Math.round((languageViews.hi || 0) / languageTotal * 100) : 0,
+          };
+      const lowestLangEntry = (Object.entries(langSharesNow) as [Lang, number][]).sort((a, b) => a[1] - b[1])[0];
+      const lowestLangLabel = lowestLangEntry[0] === 'kn' ? 'ಕನ್ನಡ' : lowestLangEntry[0] === 'hi' ? 'हिन्दी' : 'English';
+      return <>
+        <div className="anomaly-radar-card">
+          <strong>⚡ {lang === 'kn' ? 'ಮುನ್ನೆಚ್ಚರಿಕೆ ಮತ್ತು ಹಸ್ತಕ್ಷೇಪ ರೇಡಾರ್' : lang === 'hi' ? 'प्राथमिकता और हस्तक्षेप रडार' : 'Proactive Anomaly & Intervention Radar'}</strong>
+          <small>
+            {lowestGrade ? `${gradeLabel(lang, lowestGrade.grade)} has the lowest activity completion (${lowestGrade.percent}%)` : 'Monitoring all classes'} · Under-served language: <strong>{lowestLangLabel} ({lowestLangEntry[1]}%)</strong>
+          </small>
+        </div>
+        <div className="ai-callout-card" style={{ marginTop: 14 }}>
+          <div className="ai-status-row">
+            <strong>✨ {lang === 'kn' ? '7-ದಿನದ ಕ್ಲಸ್ಟರ್ ಕ್ರಿಯಾ ಯೋಜನೆ' : lang === 'hi' ? '7-दिवसीय क्लस्टर कार्य योजना' : '7-Day Cluster Action Plan'}</strong>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              {clusterBrief?.fromCache && <span className="source-badge">{aiT.cachedOffline}</span>}
+              {(isOffline || !aiConfigured) && <button className="ai-badge-muted" onClick={onOpenAiSetup}>Requires Synced Mode + Gemini API Key</button>}
+              <button
+                className="secondary-btn ai-btn"
+                onClick={() => {
+                  const metricsSummary = JSON.stringify({
+                    activeLearners,
+                    completionPercent,
+                    schoolsSynced: schoolsSyncedCount,
+                    lowestGrade,
+                    underServedLanguage: lowestLangEntry,
+                    gradeStats,
+                    languageShares: langSharesNow,
+                  });
+                  void runClusterBrief(metricsSummary);
+                }}
+                disabled={clusterBriefLoading}
+              >
+                <Sparkles size={15}/> {clusterBriefLoading ? '...' : (lang === 'kn' ? '7-ದಿನದ ಯೋಜನೆ ರಚಿಸಿ' : lang === 'hi' ? '7-दिवसीय योजना बनाएँ' : 'Generate 7-Day Cluster Action Plan')}
+              </button>
+            </div>
+          </div>
+          {clusterBriefNotice && <div className="ai-status-row"><span className="ai-badge-muted">{clusterBriefNotice}</span><button className="secondary-btn" onClick={onOpenAiSetup}>{aiT.aiSetup}</button></div>}
+          {clusterBrief && <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>{clusterBrief.actions.map((rec, i) => <li key={i}>{rec}</li>)}</ul>}
+        </div>
+      </>;
+    })()}
   </section>;
 }
 
@@ -663,16 +911,50 @@ function SubjectIcon({ subject }: { subject: Subject }) {
 }
 
 export default function App() {
-  const { state: store, setState: setStore } = useVidyaSetu();
+  const { state: store, setState: setStore, refreshFromServer, switchRole, syncNow } = useVidyaSetu();
   const [adminTab, setAdminTab] = useState(false);
   const tab = adminTab ? 'admin' : store.activeStudentTab;
-  const setTab = (next: 'learn' | 'activities' | 'vault' | 'qa' | 'admin') => {
+  const setTab = (next: 'learn' | 'library' | 'activities' | 'vault' | 'qa' | 'admin') => {
     setAdminTab(next === 'admin');
     if (next !== 'admin') {
       setStore(prev => ({ ...prev, activeStudentTab: next }));
       if (next === 'learn') setStudentView('home');
     }
   };
+  const [aiConfigured, setAiConfigured] = useState(Boolean(getDemoSessionKey()));
+  const [serverAiConfigured, setServerAiConfigured] = useState(false);
+  const [aiSetupOpen, setAiSetupOpen] = useState(false);
+  const [demoKeyDraft, setDemoKeyDraft] = useState(() => getDemoSessionKey());
+  const [readerAiText, setReaderAiText] = useState('');
+  const [readerAiCached, setReaderAiCached] = useState(false);
+  const [readerAiLoading, setReaderAiLoading] = useState(false);
+  const [readerAiQuiz, setReaderAiQuiz] = useState<AiQuizQuestion[]>([]);
+  const [readerAiQuizCached, setReaderAiQuizCached] = useState(false);
+  const [readerAiQuizLoading, setReaderAiQuizLoading] = useState(false);
+  const [readerAiQuizPicked, setReaderAiQuizPicked] = useState<Record<number, number>>({});
+  const [readerAiQuizAwarded, setReaderAiQuizAwarded] = useState<Record<number, boolean>>({});
+  const [qaAiLoadingId, setQaAiLoadingId] = useState<number | null>(null);
+  const [teacherAiLoading, setTeacherAiLoading] = useState(false);
+  const [teacherAiOpen, setTeacherAiOpen] = useState(false);
+  const [teacherAiTopic, setTeacherAiTopic] = useState('');
+  const [scanLoading, setScanLoading] = useState(false);
+  const [readingLevel, setReadingLevel] = useState<'simpler' | 'standard' | 'challenge'>('standard');
+  const [levelOverridePages, setLevelOverridePages] = useState<string[] | null>(null);
+  const [challengeBonusQuestion, setChallengeBonusQuestion] = useState('');
+  const [challengeClaimed, setChallengeClaimed] = useState(false);
+  const [levelLoading, setLevelLoading] = useState(false);
+  const [glossaryWord, setGlossaryWord] = useState<{ def: WordDefinition; tier: ExecutionTier } | null>(null);
+  const [glossaryLoading, setGlossaryLoading] = useState(false);
+  const [qaClusters, setQaClusters] = useState<{ clusters: QaCluster[]; tier: ExecutionTier } | null>(null);
+  const [qaClusterLoading, setQaClusterLoading] = useState(false);
+
+  useEffect(() => {
+    if (store.isOffline) return;
+    checkAiStatus().then((status) => {
+      setAiConfigured(status.configured);
+      setServerAiConfigured(status.serverConfigured);
+    });
+  }, [store.isOffline]);
   const [grade, setGrade] = useState<number | 'all'>(2);
   const [studentView, setStudentView] = useState<'home' | 'lessons'>('home');
   const [subject, setSubject] = useState<Subject | 'all'>('all');
@@ -708,6 +990,7 @@ export default function App() {
   const speechTimer = useRef<number | null>(null);
 
   const t = copy[store.language];
+  const aiT = aiLabels[store.language];
   const allLessons = useMemo(() => [...store.lessons.map(l => ({ ...l, teacherPick: Boolean(l.teacherPick || store.teacherPicks.includes(l.id)) })), ...store.uploads.map(u => ({
     id: u.id, title: { en: u.title, kn: u.title, hi: u.title },
     description: { en: u.content.slice(0, 100), kn: u.content.slice(0, 100), hi: u.content.slice(0, 100) },
@@ -728,6 +1011,177 @@ export default function App() {
     return total + lessonBytes + attachmentBytes;
   }, 0) / 1024);
   const continueLesson = allLessons.find(lesson => lesson.id === 1);
+  const recommendedNext = useMemo(
+    () => getRecommendedNext({ lessons: allLessons, grade: grade === 'all' ? 2 : grade, lang: store.language, scores: store.scores }),
+    [allLessons, grade, store.language, store.scores],
+  );
+
+  function executeSmartIntent(intent: RoutedIntent) {
+    const f = intent.filters || {};
+    if (f.grade && f.grade >= 1 && f.grade <= 5) setGrade(f.grade);
+    if (f.language && (f.language === 'en' || f.language === 'kn' || f.language === 'hi')) setContentLang(f.language);
+    if (f.maxSizeKb && f.maxSizeKb <= 100) setSmallestOnly(true);
+    const kw = (f.keywords || []).join(' ');
+    if (kw) setQuery(kw);
+
+    if (intent.action === 'save_to_vault') {
+      const match = allLessons.find(l =>
+        l.status === 'approved' &&
+        (!kw || `${l.title.en} ${l.title.kn} ${l.title.hi} ${l.subject}`.toLowerCase().includes(kw.toLowerCase())),
+      );
+      if (match && !store.saved.includes(match.id)) toggleSaved(match.id);
+      setTab('vault');
+      return;
+    }
+    if (intent.action === 'start_quiz') {
+      const match = allLessons.find(l =>
+        l.status === 'approved' &&
+        (!kw || `${l.title.en} ${l.description.en} ${l.subject}`.toLowerCase().includes(kw.toLowerCase())),
+      );
+      if (match) {
+        openLesson(match);
+        setQuizOpen(true);
+      } else {
+        setTab('activities');
+      }
+      return;
+    }
+    if (intent.action === 'ask_qa') {
+      if (kw) setQuestionDraft(kw);
+      setTab('qa');
+      return;
+    }
+    if (intent.action === 'open_item') {
+      const match = allLessons.find(l => String(l.id) === intent.targetId || (kw && l.title.en.toLowerCase().includes(kw.toLowerCase())));
+      if (match) { openLesson(match); return; }
+    }
+    if (f.category === 'Storybooks' || f.category === 'Textbooks') {
+      setTab('library');
+      return;
+    }
+    setStudentView('lessons');
+  }
+
+  function handleAutoPickOfflinePack() {
+    const { picked, totalKb } = autoPickOfflinePack({
+      lessons: allLessons,
+      savedIds: store.saved,
+      grade: grade === 'all' ? 2 : grade,
+      lang: store.language,
+      maxTotalKb: 150,
+    });
+    if (picked.length === 0) {
+      setToast('All top lessons are already saved in your Offline Vault!');
+      return;
+    }
+    for (const lesson of picked) {
+      if (!store.saved.includes(lesson.id)) toggleSaved(lesson.id);
+    }
+    setToast(`Saved ${picked.length} smart offline lessons (${totalKb} KB total)`);
+  }
+
+  async function handleWordTap(rawWord: string) {
+    if (!activeLesson) return;
+    const cleaned = rawWord.replace(/^[^a-zA-Z\u0C80-\u0CFF\u0900-\u097F]+|[^a-zA-Z\u0C80-\u0CFF\u0900-\u097F]+$/g, '');
+    if (cleaned.length < 2) return;
+    setGlossaryLoading(true);
+    try {
+      const res = await smartAiRouter.defineWord({
+        word: cleaned,
+        context: activeLesson.content[store.language][readerPage] || '',
+        grade: activeLesson.grade,
+        lang: store.language,
+        isOffline: store.isOffline,
+      });
+      setGlossaryWord({ def: res.data, tier: res.tier });
+    } finally {
+      setGlossaryLoading(false);
+    }
+  }
+
+  async function switchReadingLevel(level: 'simpler' | 'standard' | 'challenge') {
+    if (!activeLesson) return;
+    setReadingLevel(level);
+    setChallengeBonusQuestion('');
+    setChallengeClaimed(false);
+    if (level === 'standard') {
+      setLevelOverridePages(null);
+      return;
+    }
+    setLevelLoading(true);
+    try {
+      const res = await smartAiRouter.simplifyPassage({
+        paragraphs: activeLesson.content[store.language],
+        level,
+        grade: activeLesson.grade,
+        lang: store.language,
+        isOffline: store.isOffline,
+      });
+      setLevelOverridePages(res.data.paragraphs.length ? res.data.paragraphs : null);
+      if (res.data.bonusQuestion) setChallengeBonusQuestion(res.data.bonusQuestion);
+    } finally {
+      setLevelLoading(false);
+    }
+  }
+
+  async function handleScanPhoto(file: File) {
+    setScanLoading(true);
+    try {
+      const { base64, mimeType, sizeKb } = await downscaleImageForScan(file);
+      const res = await smartAiRouter.scanToLesson({
+        imageBase64: base64,
+        imageMimeType: mimeType,
+        lang: store.language,
+        grade: uploadData.grade,
+        isOffline: store.isOffline,
+      });
+      setUploadData(prev => ({
+        ...prev,
+        title: res.data.title || prev.title,
+        grade: res.data.grade || prev.grade,
+        subject: (subjects.includes(res.data.subject) ? res.data.subject : prev.subject) as Subject,
+        language: res.data.language || prev.language,
+        content: res.data.paragraphs.join('\n\n') || prev.content,
+        prompt: res.data.quizPrompt || prev.prompt,
+        correctAnswer: res.data.correctAnswer || prev.correctAnswer,
+      }));
+      setToast(res.tier === 'cloud_gemini' ? `Scanned photo (${sizeKb} KB) into lesson draft!` : `Photo compressed (${sizeKb} KB) — ready to edit`);
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : 'Could not scan photo');
+    } finally {
+      setScanLoading(false);
+    }
+  }
+
+  async function handleClusterDoubts() {
+    setQaClusterLoading(true);
+    try {
+      const res = await smartAiRouter.clusterQa({
+        questions: store.questions,
+        lang: store.language,
+        isOffline: store.isOffline,
+      });
+      setQaClusters({ clusters: res.data, tier: res.tier });
+    } finally {
+      setQaClusterLoading(false);
+    }
+  }
+
+  function sendClusterSharedReply(cluster: QaCluster) {
+    setStore(prev => ({
+      ...prev,
+      questions: prev.questions.map(q =>
+        cluster.questionIds.includes(q.id) ? { ...q, reply: cluster.sharedReply, status: 'answered' } : q,
+      ),
+    }));
+    if (!store.isOffline) {
+      for (const qId of cluster.questionIds) {
+        apiClient.replyQuestion(qId, cluster.sharedReply).catch(() => {});
+      }
+    }
+    setQaClusters(prev => prev ? { ...prev, clusters: prev.clusters.filter(c => c.topic !== cluster.topic) } : null);
+    setToast(`Replied to ${cluster.questionIds.length} grouped doubts!`);
+  }
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark-mode', store.theme === 'dark');
@@ -751,6 +1205,19 @@ export default function App() {
         [completedGrade]: (prev.activityCompletions[completedGrade] || 0) + 1,
       },
     }));
+    const activityType = activityTab === 'match' ? 'tap_to_match' : 'math_lab';
+    const payload = {
+      activityType,
+      referenceId: `${activityType}-${completedGrade ?? activityGrade}-${Date.now()}`,
+      grade: completedGrade ?? activityGrade,
+      language: store.language,
+      starsAwarded: amount,
+    } as const;
+    if (store.isOffline) {
+      enqueueOutboxEvent('progress_complete', payload);
+    } else {
+      apiClient.completeProgress(payload).catch(() => enqueueOutboxEvent('progress_complete', payload));
+    }
   }
   function toggleSaved(id: number) {
     const exists = store.saved.includes(id);
@@ -759,9 +1226,153 @@ export default function App() {
       const isSaved = prev.saved.includes(id);
       return { ...prev, saved: isSaved ? prev.saved.filter(x => x !== id) : [...prev.saved, id] };
     });
+    const payload = { itemType: 'lesson', itemId: String(id), action: exists ? 'remove' : 'add' };
+    if (store.isOffline) {
+      enqueueOutboxEvent('vault_toggle', payload);
+    } else {
+      const req = exists ? apiClient.removeFromVault('lesson', id) : apiClient.saveToVault('lesson', id);
+      req.catch(() => enqueueOutboxEvent('vault_toggle', payload));
+    }
   }
 
-  function toggleConnectivity() {
+  function toggleBookBookmark(book: LibraryBook, note = '') {
+    const exists = store.savedBooks.some(b => b.book.id === book.id);
+    setStore(prev => ({
+      ...prev,
+      savedBooks: exists
+        ? prev.savedBooks.filter(b => b.book.id !== book.id)
+        : [{ book, note, savedAt: new Date().toISOString() }, ...prev.savedBooks],
+    }));
+    const payload = { itemType: 'book', itemId: book.id, action: exists ? 'remove' : 'add' };
+    if (store.isOffline) {
+      enqueueOutboxEvent('vault_toggle', payload);
+    } else {
+      const req = exists ? apiClient.removeFromVault('book', book.id) : apiClient.saveToVault('book', book.id);
+      req.catch(() => enqueueOutboxEvent('vault_toggle', payload));
+    }
+  }
+
+  async function requestReaderAiExplain() {
+    if (!activeLesson) return;
+    setReaderAiLoading(true);
+    try {
+      const res = await aiClient.explainTopic({
+        topic: tr(store.language, activeLesson.title),
+        context: tr(store.language, activeLesson.description),
+        grade: activeLesson.grade,
+        lang: store.language,
+        isOffline: store.isOffline,
+      });
+      setReaderAiText(res.data);
+      setReaderAiCached(res.fromCache);
+    } catch (err) {
+      setReaderAiText(err instanceof Error ? err.message : 'AI unavailable');
+      setReaderAiCached(false);
+    } finally {
+      setReaderAiLoading(false);
+    }
+  }
+
+  async function requestReaderAiQuiz() {
+    if (!activeLesson) return;
+    setReaderAiQuizLoading(true);
+    setReaderAiQuizPicked({});
+    try {
+      const res = await aiClient.generateQuiz({
+        title: tr(store.language, activeLesson.title),
+        context: activeLesson.content[store.language].join(' '),
+        grade: activeLesson.grade,
+        lang: store.language,
+        isOffline: store.isOffline,
+      });
+      setReaderAiQuiz(res.data);
+      setReaderAiQuizCached(res.fromCache);
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : 'AI unavailable');
+    } finally {
+      setReaderAiQuizLoading(false);
+    }
+  }
+
+  async function requestQaAiHint(questionId: number, questionText: string) {
+    setQaAiLoadingId(questionId);
+    try {
+      const res = await aiClient.getQaHint({
+        question: questionText,
+        grade: grade === 'all' ? 2 : grade,
+        lang: store.language,
+        isOffline: store.isOffline,
+      });
+      setStore(prev => ({
+        ...prev,
+        questions: prev.questions.map(q => q.id === questionId ? { ...q, aiHint: res.data, status: q.status === 'waiting' ? 'ai_hint' : q.status } : q),
+      }));
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : 'AI unavailable');
+    } finally {
+      setQaAiLoadingId(null);
+    }
+  }
+
+  async function runTeacherAiDraft() {
+    const topic = teacherAiTopic.trim() || uploadData.title.trim() || `${uploadData.subject} basics`;
+    setTeacherAiLoading(true);
+    try {
+      const draftLang = uploadData.language === 'bilingual' ? store.language : uploadData.language;
+      const res = await aiClient.draftLesson({
+        topic,
+        subject: uploadData.subject,
+        grade: uploadData.grade,
+        lang: draftLang,
+        isOffline: store.isOffline,
+      });
+      setUploadData(prev => ({
+        ...prev,
+        title: res.data.title || prev.title,
+        content: res.data.paragraphs.join('\n\n') || prev.content,
+        prompt: res.data.quizPrompt || prev.prompt,
+        correctAnswer: res.data.correctAnswer || prev.correctAnswer,
+      }));
+      setToast(res.fromCache ? 'AI lesson draft loaded from offline cache' : 'AI lesson draft ready');
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : 'AI draft unavailable');
+    } finally {
+      setTeacherAiLoading(false);
+    }
+  }
+
+  async function runTeacherAiTranslate(targetLang: Lang) {
+    if (!uploadData.title.trim() || !uploadData.content.trim()) { setToast(t.completeActivity); return; }
+    setTeacherAiLoading(true);
+    try {
+      const res = await aiClient.translateLesson({
+        draft: {
+          title: uploadData.title,
+          subtitle: uploadData.content.slice(0, 100),
+          paragraphs: uploadData.content.split(/\n+/).filter(Boolean),
+          quizPrompt: uploadData.prompt,
+          correctAnswer: uploadData.correctAnswer,
+        },
+        targetLang,
+        isOffline: store.isOffline,
+      });
+      setUploadData(prev => ({
+        ...prev,
+        language: targetLang,
+        title: res.data.title || prev.title,
+        content: res.data.paragraphs.join('\n\n') || prev.content,
+        prompt: res.data.quizPrompt || prev.prompt,
+        correctAnswer: res.data.correctAnswer || prev.correctAnswer,
+      }));
+      setToast(`Translated to ${targetLang.toUpperCase()}`);
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : 'AI translate unavailable');
+    } finally {
+      setTeacherAiLoading(false);
+    }
+  }
+
+  async function toggleConnectivity() {
     if (store.isOffline) {
       setStore(prev => ({
         ...prev,
@@ -774,7 +1385,12 @@ export default function App() {
         })),
         questions: prev.questions.map(question => question.status === 'queued' ? { ...question, status: 'waiting' } : question),
       }));
-      setToast(t.syncedToast);
+      const result = await syncNow();
+      if (result.syncedCount > 0) {
+        setToast(`Synced ${result.syncedCount} queued ${result.syncedCount === 1 ? 'item' : 'items'}`);
+      } else {
+        setToast(t.syncedToast);
+      }
     } else {
       updateStore({ isOffline: true });
       setToast(t.offlineEnabled);
@@ -790,6 +1406,12 @@ export default function App() {
     }));
     setQuestionDraft('');
     setToast(store.isOffline ? t.questionQueued : t.questionSaved);
+    const payload = { questionText: text, grade: grade === 'all' ? 2 : grade, subject: subject === 'all' ? 'General' : subject, language: store.language };
+    if (store.isOffline) {
+      enqueueOutboxEvent('qa_create', payload);
+    } else {
+      apiClient.createQuestion(payload).then(() => refreshFromServer()).catch(() => enqueueOutboxEvent('qa_create', payload));
+    }
   }
 
   function submitReply(questionId: number) {
@@ -798,6 +1420,9 @@ export default function App() {
     setStore(prev => ({ ...prev, questions: prev.questions.map(question => question.id === questionId ? { ...question, reply, status: 'answered' } : question) }));
     setReplyDrafts(prev => ({ ...prev, [questionId]: '' }));
     setToast(t.replySent);
+    if (!store.isOffline) {
+      apiClient.replyQuestion(questionId, reply).then(() => refreshFromServer()).catch(() => {});
+    }
   }
 
   async function resetDemo() {
@@ -869,7 +1494,7 @@ export default function App() {
   ])) as Record<Subject, number>;
 
   function openLesson(lesson: Lesson, page = store.readerProgress[lesson.id] || 0) {
-    setActiveLesson(lesson); setReaderPage(page); setQuizOpen(false); setQuizAnswers([]); setQuizSubmitted(false);
+    setActiveLesson(lesson); setReaderPage(page); setQuizOpen(false); setQuizAnswers([]); setQuizSubmitted(false); setReaderAiText(''); setReaderAiCached(false); setReaderAiQuiz([]); setReaderAiQuizPicked({}); setReadingLevel('standard'); setLevelOverridePages(null); setChallengeBonusQuestion(''); setChallengeClaimed(false); setGlossaryWord(null);
     setStore(prev => ({
       ...prev,
       lessonViews: { ...prev.lessonViews, [lesson.id]: (prev.lessonViews[lesson.id] || 0) + 1 },
@@ -920,6 +1545,18 @@ export default function App() {
     });
     setQuizSubmitted(true);
     setToast(t.starEarned);
+    const payload = {
+      activityType: 'lesson_quiz' as const,
+      referenceId: String(activeLesson.id),
+      grade: activeLesson.grade,
+      language: store.language,
+      starsAwarded: 1,
+    };
+    if (store.isOffline) {
+      enqueueOutboxEvent('progress_complete', payload);
+    } else {
+      apiClient.completeProgress(payload).catch(() => enqueueOutboxEvent('progress_complete', payload));
+    }
   }
 
   async function submitUpload() {
@@ -943,6 +1580,42 @@ export default function App() {
     setStore(prev => ({ ...prev, uploads: [upload, ...prev.uploads] }));
     setUploadStep(4);
     setToast(upload.status === 'approved' ? t.uploadPublishedToast : upload.status === 'queued_offline' ? t.uploadQueuedToast : t.uploadSubmittedToast);
+
+    const outboxPayload = {
+      title: uploadData.title,
+      grade: uploadData.grade,
+      subject: uploadData.subject,
+      language: uploadData.language,
+      type: uploadData.type,
+      content: uploadData.content,
+      prompt: uploadData.prompt,
+      correctAnswer: uploadData.correctAnswer,
+      fileName: attachmentFile?.name,
+    };
+    if (store.isOffline) {
+      enqueueOutboxEvent('upload_submit', outboxPayload);
+    } else {
+      try {
+        if (attachmentFile) {
+          const fd = new FormData();
+          fd.append('title', uploadData.title);
+          fd.append('grade', String(uploadData.grade));
+          fd.append('subject', uploadData.subject);
+          fd.append('language', uploadData.language);
+          fd.append('type', uploadData.type);
+          fd.append('content', uploadData.content);
+          fd.append('prompt', uploadData.prompt);
+          fd.append('correctAnswer', uploadData.correctAnswer);
+          fd.append('file', attachmentFile);
+          await apiClient.submitUpload(fd);
+        } else {
+          await apiClient.submitUpload(outboxPayload);
+        }
+        await refreshFromServer();
+      } catch {
+        enqueueOutboxEvent('upload_submit', outboxPayload);
+      }
+    }
   }
 
   function advanceUpload() {
@@ -965,7 +1638,7 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="topbar">
-        <button className="brand brand-home" onClick={() => { updateStore({ role: 'student' }); setTab('learn'); }} aria-label="VidyaSetu home"><div className="brand-mark"><BookOpen size={22} strokeWidth={2}/></div><div><strong>VidyaSetu</strong><small>DIGITAL CLASSROOM</small></div></button>
+        <button className="brand brand-home" onClick={() => { void switchRole('student'); setTab('learn'); }} aria-label="VidyaSetu home"><div className="brand-mark"><BookOpen size={22} strokeWidth={2}/></div><div><strong>VidyaSetu</strong><small>DIGITAL LIBRARY</small></div></button>
         <div className="top-actions">
           <div className="language-switch" aria-label="Language">
             {(['en', 'kn', 'hi'] as Lang[]).map(l => (
@@ -976,6 +1649,9 @@ export default function App() {
           </div>
           <button className={`network-pill ${store.isOffline ? 'offline' : 'online'}`} onClick={toggleConnectivity}>
             <span>•</span> {store.isOffline ? t.offlineMode : t.synced}
+          </button>
+          <button className="icon-btn" onClick={() => setAiSetupOpen(true)} aria-label="AI Setup" title="Gemini AI Setup">
+            <Sparkles size={19}/>
           </button>
           <button className="icon-btn" onClick={() => updateStore({ theme: store.theme === 'light' ? 'dark' : 'light' })} aria-label="Toggle theme">
             {store.theme === 'light' ? <Moon size={20}/> : <Sun size={20}/>}
@@ -988,7 +1664,7 @@ export default function App() {
         {([
           ['student', t.student], ['teacher', t.teacher], ['school_admin', t.schoolAdmin], ['education_officer', t.officer]
         ] as [Role, string][]).map(([role, label]) =>
-          <button key={role} className={store.role === role ? 'active' : ''} onClick={() => { updateStore({ role }); if (role === 'school_admin' || role === 'education_officer') setTab('admin'); else setTab('learn'); }}>
+          <button key={role} className={store.role === role ? 'active' : ''} onClick={() => { void switchRole(role); if (role === 'school_admin' || role === 'education_officer') setTab('admin'); else setTab('learn'); }}>
             {role === 'student' ? <Heart size={16}/> : role === 'teacher' ? <Upload size={16}/> : <ShieldCheck size={16}/>} {label}
           </button>
         )}
@@ -996,8 +1672,9 @@ export default function App() {
 
       {store.role === 'student' && <nav className="bottom-nav" aria-label="Main navigation">
         <button className={tab === 'learn' ? 'active' : ''} onClick={() => setTab('learn')}><BookOpen size={21}/><span>{t.learn}</span></button>
+        <button className={tab === 'library' ? 'active' : ''} onClick={() => setTab('library')}><Library size={21}/><span>{store.language === 'kn' ? 'ಗ್ರಂಥಾಲಯ' : store.language === 'hi' ? 'पुस्तकालय' : 'Library'}</span></button>
         <button className={tab === 'activities' ? 'active' : ''} onClick={() => setTab('activities')}><Calculator size={21}/><span>{t.activities}</span></button>
-        <button className={tab === 'vault' ? 'active' : ''} onClick={() => setTab('vault')}><WifiOff size={21}/><span>{t.vault} ({store.saved.length})</span></button>
+        <button className={tab === 'vault' ? 'active' : ''} onClick={() => setTab('vault')}><WifiOff size={21}/><span>{t.vault} ({store.saved.length + store.savedBooks.length})</span></button>
         <button className={tab === 'qa' ? 'active' : ''} onClick={() => setTab('qa')}><MessageSquare size={21}/><span>{t.qa}</span></button>
       </nav>}
 
@@ -1013,6 +1690,33 @@ export default function App() {
                 <span><Award size={15}/> {store.streak} {t.streak}</span>
               </div>
             </section>
+
+            <SmartCommandBar
+              lang={store.language}
+              isOffline={store.isOffline}
+              onExecuteIntent={executeSmartIntent}
+              onUndo={() => { setGrade(2); setSubject('all'); setContentLang('all'); setSmallestOnly(false); setQuery(''); setStudentView('home'); }}
+            />
+
+            {recommendedNext.length > 0 && (
+              <section className="recommended-strip">
+                <div className="section-heading">
+                  <div>
+                    <span>{store.language === 'kn' ? 'ನಿಮಗಾಗಿ ಶಿಫಾರಸು' : store.language === 'hi' ? 'आपके लिए सुझाव' : 'ADAPTIVE FOR YOU'}</span>
+                    <h2>{store.language === 'kn' ? 'ಮುಂದೆ ಕಲಿಯಲು ಸೂಕ್ತ ಪಾಠಗಳು' : store.language === 'hi' ? 'आगे पढ़ने के लिए सुझाव' : 'Recommended Next'}</h2>
+                  </div>
+                </div>
+                <div className="recommended-grid">
+                  {recommendedNext.map(({ lesson, reason }) => (
+                    <button key={lesson.id} className="recommended-card" onClick={() => openLesson(lesson)}>
+                      <span className="source-badge" style={{ justifySelf: 'start' }}>✨ {reason}</span>
+                      <strong>{tr(store.language, lesson.title)}</strong>
+                      <small className="muted">{gradeLabel(store.language, lesson.grade)} · {subjectLabel(store.language, lesson.subject)}</small>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
 
             {continueLesson && <section className="continue-hero">
               <div className="continue-copy">
@@ -1095,6 +1799,22 @@ export default function App() {
           </section>
         )}
 
+        {tab === 'library' && store.role === 'student' && (
+          <LibraryView
+            lang={store.language}
+            isOffline={store.isOffline}
+            aiConfigured={aiConfigured}
+            lessons={allLessons}
+            savedBooks={store.savedBooks}
+            onOpenLesson={openLesson}
+            onToggleBookmark={toggleBookBookmark}
+            onSpeak={speak}
+            onAwardStar={(g) => awardStars(1, g)}
+            onOpenAiSetup={() => setAiSetupOpen(true)}
+            onToast={setToast}
+          />
+        )}
+
         {tab === 'activities' && (
           <section className="activities-page">
             {!activityStarted ? <>
@@ -1115,10 +1835,15 @@ export default function App() {
 
         {tab === 'vault' && (
           <section>
-            <div className="section-heading"><div><span>{t.vaultEyebrow}</span><h2>{t.myVault}</h2></div></div>
-            <p className="muted">{t.vaultSub} <strong>{savedLessons.length} saved lessons · {vaultSizeKb} KB on this device</strong></p>
-            {savedLessons.length === 0 ? <div className="empty-state"><WifiOff size={38}/><h3>{t.noSaved}</h3></div> :
-              <div className="lesson-grid">{savedLessons.map(l => (
+            <div className="section-heading">
+              <div><span>{t.vaultEyebrow}</span><h2>{t.myVault}</h2></div>
+              <button className="secondary-btn ai-btn" onClick={handleAutoPickOfflinePack}>
+                <Sparkles size={15}/> {store.language === 'kn' ? 'ಆಫ್ಲೈನ್ ಪ್ಯಾಕ್ ಸ್ವಯಂ ಆರಿಸಿ (<150 KB)' : store.language === 'hi' ? 'ऑफ़लाइन पैक स्वतः चुनें (<150 KB)' : 'Auto-Pick Offline Pack (<150 KB)'}
+              </button>
+            </div>
+            <p className="muted">{t.vaultSub} <strong>{savedLessons.length} saved lessons · {store.savedBooks.length} bookmarked books · {vaultSizeKb} KB on this device</strong></p>
+            {savedLessons.length === 0 && store.savedBooks.length === 0 ? <div className="empty-state"><WifiOff size={38}/><h3>{t.noSaved}</h3></div> : <>
+              {savedLessons.length > 0 && <div className="lesson-grid">{savedLessons.map(l => (
                 <article className="lesson-card" key={l.id}>
                   <div className={`lesson-visual visual-${l.subject.toLowerCase()}`}><SubjectIcon subject={l.subject}/></div>
                   <div className="lesson-body"><h3>{tr(store.language, l.title)}</h3><p>{tr(store.language, l.description)}</p>
@@ -1126,12 +1851,60 @@ export default function App() {
                   </div>
                 </article>
               ))}</div>}
+              {store.savedBooks.length > 0 && <div className="vault-bookmarks">
+                <h3>{store.language === 'kn' ? 'ಉಳಿಸಿದ ಗ್ರಂಥಾಲಯ ಪುಸ್ತಕಗಳು' : store.language === 'hi' ? 'सहेजी गई पुस्तकालय पुस्तकें' : 'Bookmarked Library Books'}</h3>
+                <div className="library-grid">{store.savedBooks.map(({ book, note }) => (
+                  <article className="library-card" key={book.id} style={{ cursor: 'default' }}>
+                    <div className="library-card-body">
+                      <div className="library-badges"><span className="source-badge">{book.source}</span><span className={`access-badge ${book.accessType}`}>{book.accessType === 'offline' ? 'Read Offline' : 'Web Access ↗️'}</span></div>
+                      <h3>{book.titleLocalized?.[store.language] || book.title}</h3>
+                      <small className="library-author">{book.author}</small>
+                      <p>{book.descriptionLocalized?.[store.language] || book.description}</p>
+                      {note && <p className="ai-callout-card"><strong>Note:</strong> {note}</p>}
+                      <div className="lesson-actions">
+                        <button className="primary-btn" onClick={() => {
+                          if (book.accessType === 'offline' && book.lessonId) {
+                            const found = allLessons.find(l => l.id === book.lessonId);
+                            if (found) { openLesson(found); return; }
+                          }
+                          if (/^https?:\/\//i.test(book.readUrl)) window.open(book.readUrl, '_blank', 'noopener,noreferrer');
+                        }}><ExternalLink size={15}/> {book.accessType === 'offline' ? t.open : (store.language === 'kn' ? 'ತೆರೆಯಿರಿ ↗️' : store.language === 'hi' ? 'खोलें ↗️' : 'Open ↗️')}</button>
+                        <button className="secondary-btn" onClick={() => toggleBookBookmark(book)}>{t.remove}</button>
+                      </div>
+                    </div>
+                  </article>
+                ))}</div>
+              </div>}
+            </>}
           </section>
         )}
 
         {tab === 'qa' && (
           <section className="qa-page">
-            <div className="section-heading"><div><span>{t.qaEyebrow}</span><h2>{t.qa}</h2></div></div>
+            <div className="section-heading">
+              <div><span>{t.qaEyebrow}</span><h2>{t.qa}</h2></div>
+              {store.role === 'teacher' && (
+                <button className="secondary-btn ai-btn" onClick={handleClusterDoubts} disabled={qaClusterLoading}>
+                  <Sparkles size={15}/> {qaClusterLoading ? '...' : (store.language === 'kn' ? 'ಸಮಾನ ಪ್ರಶ್ನೆಗಳನ್ನು ಗುಂಪಿಸಿ' : store.language === 'hi' ? 'समान प्रश्न समूहित करें' : 'Cluster Similar Doubts')}
+                </button>
+              )}
+            </div>
+            {store.role === 'teacher' && qaClusters && qaClusters.clusters.length > 0 && (
+              <div style={{ marginBottom: 14 }}>
+                {qaClusters.clusters.map(cluster => (
+                  <div className="cluster-doubt-card" key={cluster.topic}>
+                    <div className="ai-status-row">
+                      <strong>✨ {cluster.questionIds.length} similar doubts about {cluster.topic}</strong>
+                      <span className="source-badge">{qaClusters.tier === 'cloud_gemini' ? 'Gemini AI' : 'Smart Local Mode'}</span>
+                    </div>
+                    <p style={{ margin: 0, fontSize: 13 }}>{cluster.sharedReply}</p>
+                    <button className="primary-btn" style={{ justifySelf: 'start' }} onClick={() => sendClusterSharedReply(cluster)}>
+                      ✨ Send Shared Reply to All ({cluster.questionIds.length})
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             <form className="question-form" onSubmit={e => { e.preventDefault(); addQuestion(); }}>
               <label htmlFor="question-draft">{t.askPrompt}</label>
               <textarea id="question-draft" rows={3} value={questionDraft} onChange={e => setQuestionDraft(e.target.value)} placeholder={t.askPrompt}/>
@@ -1144,6 +1917,20 @@ export default function App() {
                   <span className={`question-status ${question.status}`}>{question.status === 'answered' ? t.teacherAnswered : question.status === 'queued' ? t.queuedOffline : t.waitingReply}</span>
                 </button>
                 {expandedQuestionId === question.id && question.reply && <p className="question-reply"><UserCheck size={17}/>{question.reply}</p>}
+                {expandedQuestionId === question.id && question.aiHint && (
+                  <div className="ai-callout-card">
+                    <span className="source-badge" style={{ justifySelf: 'start' }}>✨ {aiT.aiHelperPending}</span>
+                    <p>{question.aiHint}</p>
+                  </div>
+                )}
+                {expandedQuestionId === question.id && question.status !== 'answered' && !question.aiHint && (
+                  <div className="ai-toolbar-row">
+                    <button className="secondary-btn ai-btn" onClick={() => requestQaAiHint(question.id, question.text)} disabled={qaAiLoadingId === question.id}>
+                      <Sparkles size={15}/> {qaAiLoadingId === question.id ? '...' : aiT.getAiHint}
+                    </button>
+                    {(store.isOffline || !aiConfigured) && <button className="ai-badge-muted" onClick={() => setAiSetupOpen(true)}>Requires Synced Mode + Gemini API Key</button>}
+                  </div>
+                )}
                 {expandedQuestionId === question.id && store.role === 'teacher' && question.status !== 'answered' && <div className="teacher-reply-form">
                   <label htmlFor={`reply-${question.id}`}>{store.language === 'kn' ? 'ಶಿಕ್ಷಕರ ಉತ್ತರ' : store.language === 'hi' ? 'शिक्षक का जवाब' : 'Teacher reply'}</label>
                   <textarea id={`reply-${question.id}`} rows={2} value={replyDrafts[question.id] || ''} onChange={event => setReplyDrafts(prev => ({ ...prev, [question.id]: event.target.value }))} placeholder={store.language === 'kn' ? 'ಉತ್ತರ ಬರೆಯಿರಿ…' : store.language === 'hi' ? 'अपना जवाब लिखें…' : 'Write a helpful reply…'}/>
@@ -1155,10 +1942,24 @@ export default function App() {
         )}
 
         {tab === 'admin' && (
-          <AdminPanel role={store.role} lang={store.language} t={t} lessons={allLessons} pending={visiblePending} isOffline={store.isOffline} scores={store.scores} lessonViews={store.lessonViews} languageViews={store.languageViews} activityCompletions={store.activityCompletions}
-            approve={id => setStore(prev => ({ ...prev, uploads: prev.uploads.map(u => u.id === id ? { ...u, status: prev.isOffline ? 'approval_queued' : 'approved' } : u) }))}
-            reject={id => setStore(prev => ({ ...prev, uploads: prev.uploads.map(u => u.id === id ? { ...u, status: prev.isOffline ? 'rejection_queued' : 'rejected' } : u) }))}
-            togglePick={id => setStore(prev => ({ ...prev, teacherPicks: prev.teacherPicks.includes(id) ? prev.teacherPicks.filter(x => x !== id) : [...prev.teacherPicks, id] }))}
+          <AdminPanel role={store.role} lang={store.language} t={t} lessons={allLessons} pending={visiblePending} isOffline={store.isOffline} aiConfigured={aiConfigured} scores={store.scores} lessonViews={store.lessonViews} languageViews={store.languageViews} activityCompletions={store.activityCompletions}
+            officerOverview={store.officerOverview}
+            onOpenAiSetup={() => setAiSetupOpen(true)}
+            approve={id => {
+              setStore(prev => ({ ...prev, uploads: prev.uploads.map(u => u.id === id ? { ...u, status: prev.isOffline ? 'approval_queued' : 'approved' } : u) }));
+              if (store.isOffline) enqueueOutboxEvent('admin_review', { lessonId: id, status: 'published' });
+              else apiClient.reviewAdminUpload(id, { status: 'published' }).then(() => refreshFromServer()).catch(() => enqueueOutboxEvent('admin_review', { lessonId: id, status: 'published' }));
+            }}
+            reject={id => {
+              setStore(prev => ({ ...prev, uploads: prev.uploads.map(u => u.id === id ? { ...u, status: prev.isOffline ? 'rejection_queued' : 'rejected' } : u) }));
+              if (store.isOffline) enqueueOutboxEvent('admin_review', { lessonId: id, status: 'rejected' });
+              else apiClient.reviewAdminUpload(id, { status: 'rejected' }).then(() => refreshFromServer()).catch(() => enqueueOutboxEvent('admin_review', { lessonId: id, status: 'rejected' }));
+            }}
+            togglePick={id => {
+              const nextPick = !store.teacherPicks.includes(id);
+              setStore(prev => ({ ...prev, teacherPicks: prev.teacherPicks.includes(id) ? prev.teacherPicks.filter(x => x !== id) : [...prev.teacherPicks, id] }));
+              if (!store.isOffline) apiClient.reviewAdminUpload(id, { isTeacherPick: nextPick }).then(() => refreshFromServer()).catch(() => {});
+            }}
             verifiedTeachers={store.verifiedTeachers}
             toggleVerifiedTeacher={name => setStore(prev => ({ ...prev, verifiedTeachers: prev.verifiedTeachers.includes(name) ? prev.verifiedTeachers.filter(x => x !== name) : [...prev.verifiedTeachers, name] }))}/>
         )}
@@ -1174,17 +1975,116 @@ export default function App() {
             <button className="secondary-btn" onClick={() => toggleSaved(activeLesson.id)}><WifiOff size={17}/>{store.saved.includes(activeLesson.id) ? t.saved : t.save}</button>
             <button className="secondary-btn" onClick={() => downloadSheet(activeLesson)}><Download size={18}/> {t.html}</button>
             <button className="secondary-btn" onClick={() => setQrLesson(activeLesson)}><QrCode size={18}/> {t.qr}</button>
+            <div className="level-switcher" aria-label="Reading level">
+              {(['simpler', 'standard', 'challenge'] as const).map(lvl => (
+                <button key={lvl} className={readingLevel === lvl ? 'active' : ''} onClick={() => void switchReadingLevel(lvl)} disabled={levelLoading}>
+                  {lvl === 'simpler'
+                    ? (store.language === 'kn' ? 'ಸರಳ' : store.language === 'hi' ? 'सरल' : 'Simpler')
+                    : lvl === 'standard'
+                      ? (store.language === 'kn' ? 'ಸಾಮಾನ್ಯ' : store.language === 'hi' ? 'सामान्य' : 'Standard')
+                      : (store.language === 'kn' ? 'ಸವಾಲು' : store.language === 'hi' ? 'चुनौती' : 'Challenge')}
+                </button>
+              ))}
+            </div>
+            <button className="secondary-btn ai-btn" onClick={requestReaderAiExplain} disabled={readerAiLoading}><Sparkles size={16}/> {readerAiLoading ? '...' : aiT.explainSimply}</button>
+            <button className="secondary-btn ai-btn" onClick={requestReaderAiQuiz} disabled={readerAiQuizLoading}><Sparkles size={16}/> {readerAiQuizLoading ? '...' : aiT.generateQuiz}</button>
           </div>
+          {(glossaryLoading || glossaryWord) && (
+            <div className="word-glossary-popover">
+              {glossaryLoading ? <small>Looking up word...</small> : glossaryWord && <>
+                <div className="ai-status-row">
+                  <strong>📖 {glossaryWord.def.word}</strong>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <span className="source-badge">{glossaryWord.tier === 'cloud_gemini' ? 'Gemini AI' : glossaryWord.tier === 'cache' ? 'Cached' : 'Smart Local Mode'}</span>
+                    <button className="secondary-btn" onClick={() => speak(`${glossaryWord.def.word}. ${glossaryWord.def.meaning}`)}><Volume2 size={14}/> {store.language === 'kn' ? 'ಪದ ಕೇಳಿ' : store.language === 'hi' ? 'शब्द सुनें' : 'Hear Word'}</button>
+                    <button className="icon-clear-btn" onClick={() => setGlossaryWord(null)} aria-label="Close"><X size={15}/></button>
+                  </div>
+                </div>
+                <p style={{ margin: 0 }}>{glossaryWord.def.meaning}</p>
+                <small className="muted">{glossaryWord.def.example}</small>
+              </>}
+            </div>
+          )}
+          {readerAiText && (
+            <div className="ai-callout-card" style={{ marginBottom: 10 }}>
+              <div className="ai-status-row">
+                <strong>✨ {aiT.explainSimply}</strong>
+                {readerAiCached && <span className="source-badge">{aiT.cachedOffline}</span>}
+                {!readerAiCached && !aiConfigured && <button className="secondary-btn" onClick={() => setAiSetupOpen(true)}>{aiT.aiSetup}</button>}
+              </div>
+              <p>{readerAiText}</p>
+            </div>
+          )}
+          {readerAiQuiz.length > 0 && (
+            <div className="ai-quiz-box" style={{ marginBottom: 12 }}>
+              {readerAiQuizCached && <span className="source-badge" style={{ justifySelf: 'start' }}>{aiT.cachedOffline}</span>}
+              {readerAiQuiz.map((q, idx) => {
+                const picked = readerAiQuizPicked[idx];
+                return (
+                  <div className="ai-quiz-item" key={idx}>
+                    <strong>Q{idx + 1}. {q.question}</strong>
+                    <div className="filter-pills">
+                      {q.options.map((opt, optIdx) => {
+                        const isSelected = picked === optIdx;
+                        const isCorrect = optIdx === q.correctIndex;
+                        const cls = picked === undefined ? '' : isSelected && isCorrect ? 'active' : isSelected && !isCorrect ? 'wrong-pill' : isCorrect ? 'active' : '';
+                        return (
+                          <button
+                            key={optIdx}
+                            className={cls}
+                            onClick={() => {
+                              const nextPicked = { ...readerAiQuizPicked, [idx]: optIdx };
+                              setReaderAiQuizPicked(nextPicked);
+                              if (!readerAiQuizAwarded[activeLesson.id] && Object.keys(nextPicked).length === readerAiQuiz.length) {
+                                setReaderAiQuizAwarded(prev => ({ ...prev, [activeLesson.id]: true }));
+                                awardStars(1, activeLesson.grade);
+                                setToast(t.starEarned);
+                              }
+                            }}
+                          >
+                            {opt}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {picked !== undefined && q.explanation && <small className="muted">{picked === q.correctIndex ? '✓ ' : '• '}{q.explanation}</small>}
+                  </div>
+                );
+              })}
+            </div>
+          )}
           <div className={`reader-content ${highlightedText ? 'speaking-highlight' : ''}`} style={{ fontSize: `${fontScale}rem` }}>
-            {activeLesson.content[store.language === 'kn' ? 'kn' : store.language === 'hi' ? 'hi' : 'en'][readerPage]}
+            {(() => {
+              const activePages = levelOverridePages || activeLesson.content[store.language === 'kn' ? 'kn' : store.language === 'hi' ? 'hi' : 'en'];
+              const text = activePages[readerPage] || activePages[0] || '';
+              return text.split(/(\s+)/).map((token, idx) =>
+                /\s+/.test(token) ? <React.Fragment key={idx}>{token}</React.Fragment> : (
+                  <span key={idx} className="tappable-word" onClick={() => void handleWordTap(token)} title="Tap for meaning">
+                    {token}
+                  </span>
+                ),
+              );
+            })()}
           </div>
+          {challengeBonusQuestion && (
+            <div className="ai-callout-card" style={{ marginBottom: 10 }}>
+              <strong>🏆 {challengeBonusQuestion}</strong>
+              <button
+                className="secondary-btn"
+                disabled={challengeClaimed}
+                onClick={() => { setChallengeClaimed(true); awardStars(1, activeLesson.grade); setToast('+1 bonus star earned!'); }}
+              >
+                {challengeClaimed ? '✓ +1 Bonus Star Claimed' : 'I discussed this! Claim +1 Bonus Star'}
+              </button>
+            </div>
+          )}
           <div className="reader-footer">
             <button className="secondary-btn" disabled={readerPage === 0} onClick={() => gotoReaderPage(readerPage - 1)}>←</button>
             {readerPage < activeLesson.content[store.language].length - 1 ?
             <button className="primary-btn" onClick={() => gotoReaderPage(readerPage + 1)}>{t.next} <ChevronRight size={18}/></button> :
               <button className="primary-btn" onClick={() => setQuizOpen(true)}>{t.selfCheck}</button>}
           </div>
-          {quizOpen && <ReaderQuiz lesson={activeLesson} lang={store.language} speak={speak} complete={finishQuiz} backToLearn={() => { setActiveLesson(null); setTab('learn'); }} />}
+          {quizOpen && <ReaderQuiz lesson={activeLesson} lang={store.language} isOffline={store.isOffline} speak={speak} complete={finishQuiz} backToLearn={() => { setActiveLesson(null); setTab('learn'); }} />}
         </Modal>
       )}
 
@@ -1193,6 +2093,41 @@ export default function App() {
         <Modal title={t.upload} onClose={() => setUploadOpen(false)} closeLabel={store.language === 'kn' ? 'ಮುಚ್ಚಿ' : store.language === 'hi' ? 'बंद करें' : 'Close'}>
           {uploadStep < 4 && <div className="upload-steps"><span className={uploadStep >= 1 ? 'active' : ''}>1</span><i/><span className={uploadStep >= 2 ? 'active' : ''}>2</span><i/><span className={uploadStep >= 3 ? 'active' : ''}>3</span></div>}
           {uploadStep === 1 && <div className="form-grid">
+            <div className="wide ai-callout-card">
+              <div className="ai-status-row">
+                <strong>✨ {aiT.draftWithAi}</strong>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <label className="secondary-btn ai-btn" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', minHeight: 44, padding: '6px 12px' }}>
+                    <Camera size={15}/> {scanLoading ? '...' : (store.language === 'kn' ? 'ಪುಸ್ತಕ / ಬೋರ್ಡ್ ಫೋಟೋ ಸ್ಕ್ಯಾನ್' : store.language === 'hi' ? 'पुस्तक / बोर्ड फ़ोटो स्कैन' : 'Scan Textbook / Chalkboard Photo')}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      style={{ display: 'none' }}
+                      onChange={e => {
+                        const file = e.target.files?.[0];
+                        if (file) void handleScanPhoto(file);
+                        e.currentTarget.value = '';
+                      }}
+                    />
+                  </label>
+                  <button type="button" className="secondary-btn" onClick={() => setTeacherAiOpen(o => !o)}>{teacherAiOpen ? 'Hide' : 'Open'}</button>
+                </div>
+              </div>
+              {teacherAiOpen && (
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <input
+                    style={{ flex: '1 1 220px' }}
+                    value={teacherAiTopic}
+                    onChange={e => setTeacherAiTopic(e.target.value)}
+                    placeholder={aiT.topicPlaceholder}
+                  />
+                  <button type="button" className="primary-btn" onClick={runTeacherAiDraft} disabled={teacherAiLoading}>
+                    <Sparkles size={15}/> {teacherAiLoading ? '...' : aiT.generateDraft}
+                  </button>
+                </div>
+              )}
+            </div>
             <label>{t.titleLabel}<input value={uploadData.title} onChange={e => setUploadData(p => ({ ...p, title: e.target.value }))}/></label>
             <label>{t.chooseGrade}<select value={uploadData.grade} onChange={e => setUploadData(p => ({ ...p, grade: Number(e.target.value) }))}>{grades.map(g => <option key={g} value={g}>{gradeLabel(store.language, g)}</option>)}</select></label>
             <label>{t.chooseSubject}<select value={uploadData.subject} onChange={e => setUploadData(p => ({ ...p, subject: e.target.value as Subject }))}>{subjects.map(s => <option key={s} value={s}>{subjectLabel(store.language, s)}</option>)}</select></label>
@@ -1200,6 +2135,12 @@ export default function App() {
             <label>{t.activityType}<select value={uploadData.type} onChange={e => setUploadData(p => ({ ...p, type: e.target.value as ActivityType }))}><option value="Story">{t.story}</option><option value="Match">{t.match}</option><option value="Math Lab">{t.math}</option></select></label>
           </div>}
           {uploadStep === 2 && <div className="form-grid">
+            <div className="wide ai-toolbar-row">
+              <button type="button" className="secondary-btn ai-btn" onClick={runTeacherAiDraft} disabled={teacherAiLoading}><Sparkles size={15}/> {teacherAiLoading ? '...' : aiT.draftWithAi}</button>
+              <button type="button" className="secondary-btn" onClick={() => runTeacherAiTranslate('en')} disabled={teacherAiLoading}>{aiT.translateTo} EN</button>
+              <button type="button" className="secondary-btn" onClick={() => runTeacherAiTranslate('kn')} disabled={teacherAiLoading}>{aiT.translateTo} ಕನ್ನಡ</button>
+              <button type="button" className="secondary-btn" onClick={() => runTeacherAiTranslate('hi')} disabled={teacherAiLoading}>{aiT.translateTo} हिन्दी</button>
+            </div>
             <label className="wide">{t.promptLabel}<input value={uploadData.prompt} onChange={e => setUploadData(p => ({ ...p, prompt: e.target.value }))}/></label>
             <label className="wide">{t.contentLabel}<textarea rows={7} maxLength={5000} value={uploadData.content} onChange={e => setUploadData(p => ({ ...p, content: e.target.value }))}/></label>
             <label>{t.answerLabel}<input value={uploadData.correctAnswer} onChange={e => setUploadData(p => ({ ...p, correctAnswer: e.target.value }))}/></label>
@@ -1217,6 +2158,42 @@ export default function App() {
           <div className="modal-actions">
             {uploadStep > 1 && uploadStep < 4 && <button className="secondary-btn" onClick={() => setUploadStep(s => s - 1)}>{t.backButton}</button>}
             {uploadStep === 1 || uploadStep === 2 ? <button className="primary-btn" onClick={advanceUpload}>{t.continueButton}</button> : uploadStep === 3 ? <button className="primary-btn" onClick={submitUpload}>{t.submitUpload}</button> : <button className="primary-btn" onClick={() => setUploadOpen(false)}>{t.done}</button>}
+          </div>
+        </Modal>
+      )}
+      {aiSetupOpen && (
+        <Modal title={`✨ Gemini ${aiT.aiSetup}`} onClose={() => setAiSetupOpen(false)} closeLabel="Close">
+          <div className="form-grid">
+            <p className="wide muted">
+              Backend <code>/api/ai</code>:{' '}
+              <strong>
+                {store.isOffline
+                  ? 'Offline Mode (cached AI answers still load offline)'
+                  : serverAiConfigured
+                    ? 'Configured via server GEMINI_API_KEY'
+                    : aiConfigured
+                      ? 'Active via temporary session demo key'
+                      : 'Not configured (set GEMINI_API_KEY on server for production)'}
+              </strong>
+            </p>
+            <label className="wide">
+              Temporary Demo Gemini API Key (stored in sessionStorage for dev/demo testing only)
+              <input
+                type="password"
+                value={demoKeyDraft}
+                onChange={e => setDemoKeyDraft(e.target.value)}
+                placeholder="AIza..."
+              />
+            </label>
+          </div>
+          <div className="modal-actions">
+            <button className="secondary-btn" onClick={() => { setDemoKeyDraft(''); setDemoSessionKey(''); setAiConfigured(serverAiConfigured); setToast('Demo key cleared'); }}>Clear Key</button>
+            <button className="primary-btn" onClick={() => {
+              setDemoSessionKey(demoKeyDraft);
+              setAiConfigured(Boolean(demoKeyDraft.trim()) || serverAiConfigured);
+              setAiSetupOpen(false);
+              setToast(demoKeyDraft.trim() ? 'Demo Gemini key saved for this session' : 'Demo key cleared');
+            }}>Save</button>
           </div>
         </Modal>
       )}

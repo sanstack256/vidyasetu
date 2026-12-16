@@ -112,6 +112,16 @@ export default defineConfig(() => {
     server: {
       hmr: false,
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      proxy: {
+        '/api': {
+          target: 'http://localhost:4000',
+          changeOrigin: true,
+        },
+        '/l': {
+          target: 'http://localhost:4000',
+          changeOrigin: true,
+        },
+      },
     },
   };
 });
